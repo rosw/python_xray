@@ -128,7 +128,8 @@ pip install pyyaml flask requests
 
 ### macOS（完整图形界面）
 
-首次双击 `初始化环境.command`，之后双击 `启动代理.command`。
+首次双击 `初始化环境.command`：创建 `.venv`、安装依赖、下载 Xray 到 `bin/`，并自动执行
+`xattr -dr com.apple.quarantine` 解除隔离标记；之后双击 `启动代理.command`。
 
 - 关闭窗口 = **最小化到 Dock**，点击 Dock 图标恢复。
 - 双击 `启动代理.command` 后终端窗口会自动关闭，程序在后台运行（日志写入 `launcher.log`）；之后再关终端不会影响主窗口。

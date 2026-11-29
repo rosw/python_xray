@@ -1,7 +1,8 @@
 macOS 首次运行说明
 ==================
 
-1. 双击「初始化环境.command」完成初始化（创建 .venv 并安装依赖）。
+1. 双击「初始化环境.command」完成初始化：创建 .venv、安装依赖、下载 Xray 到 bin/，
+   并自动清除隔离标记（xattr -dr com.apple.quarantine）。
 2. 双击「启动代理.command」打开图形界面。
 
 如果双击时提示「无法验证开发者 / Apple 无法检查其是否包含恶意软件」：
