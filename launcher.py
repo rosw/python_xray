@@ -756,7 +756,75 @@ class LauncherApp:
             messagebox.showerror("打开失败", str(exc))
 
 
+_INSTANCE_MUTEX = None  # Windows 互斥体句柄，进程退出时由系统释放
+_INSTANCE_LOCK = None   # POSIX 文件锁句柄，须保持引用
+
+
+def _acquire_single_instance() -> bool:
+    """保证只运行一个启动器：Windows 用命名互斥体，macOS/Linux 用文件锁。"""
+    global _INSTANCE_MUTEX, _INSTANCE_LOCK
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(None, False, "Local\\FreeProxySyncLauncher")
+        if not handle:
+            return True
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            return False
+        _INSTANCE_MUTEX = ctypes.c_void_p(handle)
+        return True
+
+    # macOS / Linux：对用户临时目录下的锁文件加非阻塞排他锁。
+    # flock 随进程退出自动释放，残留的锁文件不会造成"假占用"。
+    import fcntl
+    import tempfile
+
+    lock_path = Path(tempfile.gettempdir()) / f"freeproxysync-launcher-{os.getuid()}.lock"
+    try:
+        handle = open(lock_path, "a+")
+    except OSError:
+        return True
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    _INSTANCE_LOCK = handle
+    return True
+
+
+def _show_already_running() -> None:
+    msg = (
+        "检测到已有一个启动器实例在运行。\n"
+        "如果窗口已最小化，请从任务栏/Dock 或系统托盘恢复。"
+    )
+    if os.name == "nt":
+        try:
+            from ctypes import windll
+            windll.user32.MessageBoxW(0, msg, "FreeProxySync", 0x30)
+            return
+        except Exception:
+            pass
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showwarning("FreeProxySync", msg)
+        root.destroy()
+    except Exception:
+        pass
+
+
 def main() -> int:
+    if not _acquire_single_instance():
+        _show_already_running()
+        return 1
     root = tk.Tk()
     try:
         # Windows 高 DPI 适配

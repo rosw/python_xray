@@ -1,0 +1,58 @@
+# 推送 v* tag 时自动打包 windows / macos / linux 三个平台的 zip 并发布到 GitHub Release。
+# 也可在 Actions 页面手动触发（workflow_dispatch），填入已存在的 tag。
+#
+# 仓库里 bin/ 被 .gitignore 忽略，所以 CI 没有 Xray 二进制与 geo 数据；
+# geoip.dat / geosite.dat 是启动必需的（缺失时 Xray 直接加载失败），故先下载到 bin/。
+# Xray 可执行文件不打包，首次启动时由 proxy_sync 按平台/架构自动下载。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（例如 v1.2.0，需已存在）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 解析版本
+        id: ver
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "发布 **$tag**（版本 ${tag#v}）" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 准备分流数据（geoip.dat / geosite.dat）
+        run: |
+          python -c "from pathlib import Path; import proxy_sync as ps; Path('bin').mkdir(exist_ok=True); Path('output').mkdir(exist_ok=True); info = ps.refresh_geo_assets(Path('output')); print('GEO', info.get('date'), info.get('message', ''))"
+
+      - name: 打包三平台 zip
+        run: python build_release.py --version "${{ steps.ver.outputs.version }}" --out dist
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python release_github.py \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --version "${{ steps.ver.outputs.version }}" \
+            --target "$GITHUB_SHA" \
+            --no-build

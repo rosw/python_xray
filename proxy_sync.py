@@ -1827,10 +1827,13 @@ def generate_serve_config(
         "routing": routing,
     }
     if has_proxy:
-        # 原生观测器：每 10s 通过各节点探测 probeUrl，探测失败/超时的节点自动不参与选择
+        # 原生观测器：每 10s 通过各节点探测 probeUrl，探测失败/超时的节点自动不参与选择。
+        # 探测地址必须选「国内直连不通、只能靠代理」的网站：以前用 www.gstatic.com，
+        # 它在国内多数网络可直连，只做国内中转的假节点也能探测成功，于是被 leastPing
+        # 一直选中，浏览器访问 google 时反而超时。改用 google 的 204 作为探针。
         config["observatory"] = {
             "subjectSelector": ["p"],
-            "probeUrl": "https://www.gstatic.com/generate_204",
+            "probeUrl": "https://www.google.com/generate_204",
             "probeInterval": "10s",
             "enableConcurrency": True,
         }
@@ -1839,6 +1842,8 @@ def generate_serve_config(
                 "tag": "auto",
                 "selector": ["p"],
                 "strategy": {"type": "leastPing"},
+                # 所有节点都被探测判死时回退直连，避免整条出口直接报错
+                "fallbackTag": "direct",
             }
         ]
     return config
