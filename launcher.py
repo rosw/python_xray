@@ -106,6 +106,7 @@ class LauncherApp:
         self._webui_thread: threading.Thread | None = None
         self._tray = None
         self._tray_available = False
+        self._log_selecting = False
 
         root.title("代理服务面板")
         root.geometry("860x680")
@@ -224,8 +225,20 @@ class LauncherApp:
         self.var_loginfo = tk.StringVar(value=f"最多保留 {MAX_LOG_LINES} 行（先进先出）")
         ttk.Label(log_head, textvariable=self.var_loginfo, foreground="#888").pack(side="left", padx=4)
         ttk.Button(log_head, text="清空日志", command=self._clear_log).pack(side="right", padx=4)
+        ttk.Button(log_head, text="复制日志", command=self._copy_log_all).pack(side="right", padx=4)
         self.txt_log = tk.Text(log_frame, height=14, font=("Consolas", 9), state="disabled", bg="#1e1e1e", fg="#d4d4d4")
         self.txt_log.pack(side="left", fill="both", expand=True)
+        # 只读但允许鼠标选中/复制：按下时临时切到 normal，松开后延迟恢复 disabled。
+        # （disabled 的 Text 在 Tk 里选不中文字，导致日志里的下载地址无法复制）
+        self.txt_log.bind("<Button-1>", self._log_select_begin)
+        self.txt_log.bind("<ButtonRelease-1>", self._log_select_end)
+        self._log_menu = tk.Menu(self.root, tearoff=0)
+        self._log_menu.add_command(label="复制选中", command=self._copy_log_selection)
+        self._log_menu.add_command(label="复制全部日志", command=self._copy_log_all)
+        self._log_menu.add_separator()
+        self._log_menu.add_command(label="清空日志", command=self._clear_log)
+        for seq in ("<Button-3>", "<Button-2>", "<Control-Button-1>"):
+            self.txt_log.bind(seq, self._show_log_menu)
         sb = ttk.Scrollbar(log_frame, command=self.txt_log.yview)
         sb.pack(side="right", fill="y")
         self.txt_log.config(yscrollcommand=sb.set)
@@ -277,7 +290,9 @@ class LauncherApp:
             self.txt_log.delete("1.0", f"{total - MAX_LOG_LINES + 1}.0")
             total = MAX_LOG_LINES
         self.txt_log.see("end")
-        self.txt_log.config(state="disabled")
+        # 用户正在拖选日志时保持 normal，否则 selection 会被打断
+        if not self._log_selecting:
+            self.txt_log.config(state="disabled")
         if total:
             self.var_loginfo.set(f"已显示 {total} 行（上限 {MAX_LOG_LINES}，先进先出）")
 
@@ -286,6 +301,47 @@ class LauncherApp:
         self.txt_log.delete("1.0", "end")
         self.txt_log.config(state="disabled")
         self.var_loginfo.set(f"最多保留 {MAX_LOG_LINES} 行（先进先出）")
+
+    # ---------------- 日志复制 ----------------
+    def _log_select_begin(self, _event=None) -> None:
+        self._log_selecting = True
+        self.txt_log.config(state="normal")
+
+    def _log_select_end(self, _event=None) -> None:
+        self._log_selecting = False
+        # 延迟恢复只读：让松开鼠标后的 Cmd/Ctrl+C 仍能命中选中内容
+        self.root.after(300, self._log_restore_readonly)
+
+    def _log_restore_readonly(self) -> None:
+        if not self._log_selecting:
+            self.txt_log.config(state="disabled")
+
+    def _show_log_menu(self, event) -> str:
+        try:
+            self._log_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._log_menu.grab_release()
+        return "break"
+
+    def _set_clipboard(self, text: str) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+
+    def _copy_log_selection(self) -> None:
+        try:
+            text = self.txt_log.get("sel.first", "sel.last")
+        except tk.TclError:
+            text = ""
+        if not text:
+            self.var_status.set("请先用鼠标选中要复制的日志文本")
+            return
+        self._set_clipboard(text)
+        self.var_status.set(f"已复制 {len(text)} 个字符")
+
+    def _copy_log_all(self) -> None:
+        text = self.txt_log.get("1.0", "end-1c")
+        self._set_clipboard(text)
+        self.var_status.set(f"已复制全部日志（{len(text.splitlines())} 行）")
 
     def _poll_log(self) -> None:
         chunks: list[str] = []

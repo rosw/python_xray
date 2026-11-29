@@ -131,6 +131,7 @@ pip install pyyaml flask requests
 首次双击 `初始化环境.command`，之后双击 `启动代理.command`。
 
 - 关闭窗口 = **最小化到 Dock**，点击 Dock 图标恢复。
+- 双击 `启动代理.command` 后终端窗口会自动关闭，程序在后台运行（日志写入 `launcher.log`）；之后再关终端不会影响主窗口。
 - 顶部菜单栏「**代理**」：显示主窗口 / 打开 Web 面板 / 停止代理并退出 / 退出（代理继续运行）。
 - `Cmd+Q` 会询问是否停止代理再退出。
 - 系统代理通过 `networksetup` 自动开关，停止时按快照还原。
