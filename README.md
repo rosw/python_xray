@@ -379,4 +379,7 @@ A: 可以。`--serve-ui 8765` 不传就不启动 Web UI，Flask 非必需依赖�
 
 ## License
 
-Xray-core 及其 geoip/geosite.dat 遵循各自项目的开源协议。
+本项目采用 [MIT License](LICENSE) 开源。
+
+Xray-core 及其 geoip/geosite.dat 遵循各自项目的开源协议（Xray-core 为 MPL-2.0），
+本仓库不修改、不重新分发其源码，仅按需下载二进制使用。

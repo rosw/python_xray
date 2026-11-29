@@ -22,7 +22,7 @@ DEFAULT_VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
 
 # 各平台共用的源码与文档
-COMMON_FILES = ["proxy_sync.py", "README.md"]
+COMMON_FILES = ["proxy_sync.py", "README.md", "LICENSE"]
 
 # Xray 资源（与可执行文件同目录，geo 数据用于国内直连分流）
 BIN_ASSETS = ["geoip.dat", "geosite.dat", "LICENSE"]
