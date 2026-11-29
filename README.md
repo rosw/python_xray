@@ -136,7 +136,11 @@ pip install pyyaml flask requests
 - 系统代理通过 `networksetup` 自动开关，停止时按快照还原。
 - Xray 二进制需放在 `bin/xray`（macOS 版，Apple Silicon / Intel 对应架构）。
 - 若提示缺少 tkinter：python.org 安装包自带 Tk；Homebrew 需 `brew install python-tk`。
-- 若双击 `.command` 无反应，先在终端执行 `chmod +x *.command`（跨系统传输可能丢失执行权限）。
+- **双击 `.command` 提示「无法验证开发者 / Apple 无法检查是否包含恶意软件」**：发布包没有 Apple 签名公证，
+  属于 Gatekeeper 对网络下载脚本的拦截，不是文件损坏。任选一种放行方式：
+  1. 右键点击该文件 →「打开」→ 弹窗里再点「打开」；
+  2. 终端进入解压目录后执行一次：`xattr -dr com.apple.quarantine . && chmod +x *.command`。
+  放行后即可正常双击。
 
 ---
 

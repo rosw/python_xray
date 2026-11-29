@@ -35,7 +35,7 @@ TARGETS = {
         "posix": False,
     },
     "macos": {
-        "files": ["launcher.py", "启动代理.command", "初始化环境.command"],
+        "files": ["launcher.py", "启动代理.command", "初始化环境.command", "macOS-首次运行说明.txt"],
         "xray_candidates": ["xray", "xray-darwin-arm64", "xray-darwin-amd64"],
         "xray_arcname": "bin/xray",
         "posix": True,
