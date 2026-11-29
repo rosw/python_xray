@@ -3,23 +3,23 @@ cd /d "%~dp0"
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 
-REM сеохй╧сцпИдБ╩╥╬ЁюО╣д pythonwё╛╠эцБ╣╞ЁЖ╨зи╚©ьжфл╗╢╟©з
+REM О©╫О©╫О©╫О©╫й╧О©╫О©╫О©╫О©╫О©╫Б╩╥О©╫О©╫О©╫О©╫О©╫ pythonwО©╫О©╫О©╫О©╫О©╫Б╣╞О©╫О©╫О©╫О©╫и╚О©╫О©╫О©╫О©╫л╗О©╫О©╫О©╫О©╫
 if exist ".venv\Scripts\pythonw.exe" (
     start "" ".venv\Scripts\pythonw.exe" launcher.py
     goto :eof
 )
 
-REM ц╩сппИдБ╩╥╬Ёй╠ё╛Ё╒йто╣мЁ pythonw
+REM ц╩О©╫О©╫О©╫О©╫О©╫Б╩╥О©╫О©╫й╠О©╫О©╫О©╫О©╫О©╫О©╫о╣мЁ pythonw
 where pythonw >nul 2>&1
 if %errorlevel%==0 (
     start "" pythonw launcher.py
     goto :eof
 )
 
-REM ╤╪ц╩ур╣╫ё╛лАй╬охЁУй╪╩╞╩╥╬Ё
+REM О©╫О©╫ц╩О©╫р╣О©╫О©╫О©╫О©╫О©╫й╬О©╫хЁО©╫й╪О©╫О©╫О©╫О©╫О©╫О©╫
 echo.
-echo [╢МнС] н╢ур╣╫ Pythonё╛гКохк╚╩В "ЁУй╪╩╞╩╥╬Ё.cmd" мЙЁиЁУй╪╩╞║ё
+echo [О©╫О©╫О©╫О©╫] н╢О©╫р╣О©╫ PythonО©╫О©╫О©╫О©╫О©╫О©╫к╚О©╫О©╫ "О©╫О©╫й╪О©╫О©╫О©╫О©╫О©╫О©╫.cmd" О©╫О©╫иЁО©╫й╪О©╫О©╫О©╫О©╫
 echo.
-echo ╩Рйж╤╞тзоНд©д©б╪ж╢ппё╨  python -m venv .venv
+echo О©╫О©╫О©╫ж╤О©╫О©╫О©╫О©╫О©╫д©д©б╪ж╢О©╫пёО©╫  python -m venv .venv
 echo.
 pause

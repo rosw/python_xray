@@ -51,13 +51,23 @@ import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_SUB_URL = (
-    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/"
-    "main/verified/configs.txt"
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt"
 )
+
+FREECLASHNODE_BASE = "https://node.freeclashnode.com/uploads"
+
+
+def default_sub_urls(day: datetime | None = None) -> list[str]:
+    """freeclashnode 每日更新：{YYYY}/{MM}/{i}-{YYYYMMDD}.txt（i = 0..4）。"""
+    moment = day or datetime.now()
+    return [
+        f"{FREECLASHNODE_BASE}/{moment:%Y}/{moment:%m}/{index}-{moment:%Y%m%d}.txt"
+        for index in range(5)
+    ]
 
 # (host, port, path, use_tls) 依次尝试，任一成功即视为有效
 TEST_TARGETS = (
@@ -854,39 +864,87 @@ def _mirror_urls(url: str) -> list[str]:
     if len(parts) >= 4:
         owner, repo, ref, rest = parts[0], parts[1], parts[2], "/".join(parts[3:])
         mirrors.append(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{rest}")
-    mirrors.append(f"https://ghproxy.net/{url}")
     mirrors.append(f"https://ghfast.top/{url}")
+    mirrors.append(f"https://ghproxy.net/{url}")
     return mirrors
 
 
-def fetch_text(url: str, timeout: float = 10.0) -> str:
+def _detect_local_http_proxy() -> str | None:
+    """若本机 7890 端口由 xray 监听，返回可用的 HTTP 代理地址。"""
+    try:
+        owner = _port_owner_pid("127.0.0.1", 7890)
+        if owner and "xray" in (_pid_process_name(owner) or ""):
+            return "http://127.0.0.1:7890"
+    except Exception:
+        pass
+    return None
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """优先使用 certifi 的 CA 证书包，避免系统根证书过期导致误报。"""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _open_text(url: str, timeout: float, proxy_url: str | None, verify: bool = True) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "proxy-sync/1.0"})
+    handlers: list[urllib.request.BaseHandler] = []
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    if verify:
+        handlers.append(urllib.request.HTTPSHandler(context=_ssl_context()))
+    else:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    opener = urllib.request.build_opener(*handlers)
+    with opener.open(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def fetch_text(url: str, timeout: float = 10.0, proxy_url: str | None = None) -> str:
+    """下载文本；直连/镜像都失败时，自动改走本地代理重试一次。
+
+    某些镜像（如 ghproxy.net）证书可能过期，这里不会因单个镜像失败而整体失败。
+    """
     candidates = [url] + _mirror_urls(url)
-    last_error: Exception | None = None
-    for index, candidate in enumerate(candidates):
-        request = urllib.request.Request(candidate, headers={"User-Agent": "proxy-sync/1.0"})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                text = response.read().decode("utf-8", "replace")
-        except Exception as exc:
-            last_error = exc
-            if index == 0 and len(candidates) > 1:
-                log(f"  [直连失败] {short_error(exc)}，尝试镜像 ...")
-            continue
-        if candidate != url:
-            log(f"  [镜像] {candidate}")
+    errors: list[str] = []
+
+    def attempt(via: str | None) -> str | None:
+        for candidate in candidates:
+            try:
+                text = _open_text(candidate, timeout, via)
+            except Exception as exc:
+                errors.append(f"{candidate}{'（代理）' if via else ''}: {short_error(exc)}")
+                if candidate == url and len(candidates) > 1:
+                    log(f"  [直连失败] {short_error(exc)}，尝试镜像 ...")
+                continue
+            if candidate != url:
+                log(f"  [镜像] {candidate}{'（代理）' if via else ''}")
+            return text
+        return None
+
+    text = attempt(proxy_url)
+    if text is None and not proxy_url:
+        detected = _detect_local_http_proxy()
+        if detected:
+            log(f"  [重试] 直连与镜像均失败，改走本地代理 {detected} ...")
+            text = attempt(detected)
+    if text is not None:
         return text
-    if last_error is not None:
-        raise last_error
-    return ""
+    raise XrayError("下载失败（直连与镜像均不可用）: " + "; ".join(errors[-4:]))
 
 
-def load_sources(urls: list[str], files: list[str], timeout: float) -> tuple[list[str], list[str]]:
+def load_sources(urls: list[str], files: list[str], timeout: float,
+                 proxy_url: str | None = None) -> tuple[list[str], list[str]]:
     """返回 (原始行列表, 来源标签列表)。"""
     lines: list[str] = []
     sources: list[str] = []
     for url in urls:
         try:
-            text = fetch_text(url, timeout)
+            text = fetch_text(url, timeout, proxy_url)
             text = maybe_unescape_subscription(text)
             count = _extend_lines(lines, text)
         except Exception as exc:
@@ -1041,26 +1099,45 @@ def _default_xray_path() -> Path:
 
 
 def _download(url: str, dest: Path, timeout: float = 120.0) -> None:
-    """GitHub Releases 在部分网络下不可直连，失败时自动走镜像。"""
+    """GitHub Releases 在部分网络下不可直连，失败时依次走镜像，最后再试本地代理。"""
     candidates = [url]
     if url.startswith("https://github.com/"):
-        candidates += [f"https://ghproxy.net/{url}", f"https://gh-proxy.com/{url}"]
-    last_error: Exception | None = None
-    for candidate in candidates:
-        try:
-            _download_once(candidate, dest, timeout)
+        candidates += [
+            f"https://gh-proxy.com/{url}",
+            f"https://ghfast.top/{url}",
+            f"https://ghproxy.net/{url}",
+        ]
+    errors: list[str] = []
+
+    def attempt(via: str | None) -> bool:
+        for candidate in candidates:
+            try:
+                _download_once(candidate, dest, timeout, via)
+                return True
+            except Exception as exc:
+                errors.append(f"{candidate}{'（代理）' if via else ''}: {short_error(exc)}")
+                dest.unlink(missing_ok=True)
+                if len(candidates) > 1:
+                    log(f"  [下载失败] {candidate} -> {short_error(exc)}")
+        return False
+
+    if attempt(None):
+        return
+    detected = _detect_local_http_proxy()
+    if detected:
+        log(f"  [重试] 改走本地代理 {detected} ...")
+        if attempt(detected):
             return
-        except Exception as exc:
-            last_error = exc
-            dest.unlink(missing_ok=True)
-            if len(candidates) > 1:
-                log(f"  [下载失败] {candidate} -> {short_error(exc)}")
-    raise last_error if last_error else RuntimeError("下载失败")
+    raise XrayError("下载失败（直连与镜像均不可用）: " + "; ".join(errors[-4:]))
 
 
-def _download_once(url: str, dest: Path, timeout: float) -> None:
+def _download_once(url: str, dest: Path, timeout: float, proxy_url: str | None = None) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "proxy-sync/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response, dest.open("wb") as handle:
+    handlers = [urllib.request.HTTPSHandler(context=_ssl_context())]
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    opener = urllib.request.build_opener(*handlers)
+    with opener.open(request, timeout=timeout) as response, dest.open("wb") as handle:
         total = _to_int(response.headers.get("Content-Length"), 0)
         done = 0
         while True:
@@ -1670,7 +1747,12 @@ def generate_serve_config(
         outbound["tag"] = tag
         outbounds.append(outbound)
 
-    outbounds.append({"tag": "direct", "protocol": "freedom"})
+    # 直连出站固定走 IPv4：本机 IPv6 不可用时，freedom 解析出公网 IPv6 会卡到超时
+    outbounds.append({
+        "tag": "direct",
+        "protocol": "freedom",
+        "sockopt": {"domainStrategy": "UseIPv4"},
+    })
     outbounds.append({"tag": "block", "protocol": "blackhole"})
 
     has_proxy = bool(sorted_nodes)
@@ -1774,6 +1856,24 @@ def _load_status(out_dir: Path) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+
+
+def _last_test_time(out_dir: Path) -> str:
+    """最近一次节点测速时间（ISO），优先 report.json 的 generated_at。"""
+    report = out_dir / "report.json"
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+        value = data.get("generated_at")
+        if isinstance(value, str) and value:
+            return value
+    except (OSError, json.JSONDecodeError):
+        pass
+    proxies = out_dir / "proxies.txt"
+    try:
+        ts = proxies.stat().st_mtime
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="seconds")
+    except OSError:
+        return ""
 
 
 def _is_process_alive(pid: int) -> bool:
@@ -1925,6 +2025,17 @@ def start_local_proxy(
         "log": str(log_path),
         "node_count": len(alive),
         "alive_raw": [n.raw for n in alive],
+        "alive_nodes": [
+            {
+                "raw": n.raw,
+                "scheme": n.scheme,
+                "host": n.host,
+                "port": n.port,
+                "name": n.name,
+                "latency": n.latency,
+            }
+            for n in alive
+        ],
         "tag_map": tag_map,
         "xray": str(xray_path),
     }
@@ -2283,7 +2394,10 @@ def _urlopen_geo(url: str, timeout: float, proxy_url: str | None):
         handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
     else:
         handler = urllib.request.ProxyHandler({})  # 忽略环境变量代理，强制直连
-    return urllib.request.build_opener(handler).open(req, timeout=timeout)
+    opener = urllib.request.build_opener(
+        handler, urllib.request.HTTPSHandler(context=_ssl_context())
+    )
+    return opener.open(req, timeout=timeout)
 
 
 def _geo_remote_info(timeout: float = 12.0, proxy_url: str | None = None) -> dict:
@@ -2482,79 +2596,193 @@ def run_webui(out_dir: Path, port: int = 8765) -> None:
 
     def _ui_page() -> str:
         return """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>proxy_sync 代理服务</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>FreeProxySync 代理服务</title>
 <style>
-body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:24px;background:#fafafa}
-h1,h2{margin:0 0 12px}
-.card{background:#fff;border:1px solid #e0e0e0;border-radius:8px;padding:16px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
-.row{display:flex;gap:12px;align-items:center}
-textarea{width:100%;height:180px;font-family:monospace;font-size:13px;border:1px solid #ddd;border-radius:4px;padding:8px;box-sizing:border-box}
-button{background:#1a73e8;color:#fff;border:0;padding:8px 16px;border-radius:4px;cursor:pointer;font-size:13px}
-button:hover{background:#1765cc}
+:root{--bg:#f5f6f8;--card:#fff;--line:#e6e8eb;--text:#1f2328;--muted:#6b7280;--brand:#1a73e8;--ok:#16a34a;--warn:#d97706;--err:#dc2626;--radius:12px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Helvetica,Arial,sans-serif;font-size:14px}
+.wrap{max-width:1080px;margin:0 auto;padding:20px 18px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+h1{font-size:20px;margin:0;font-weight:650}
+h2{font-size:15px;margin:0 0 10px;font-weight:600}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:#e5e7eb;color:#374151}
+.pill.on{background:#dcfce7;color:#166534}
+.pill.off{background:#fee2e2;color:#991b1b}
+.tabs{position:sticky;top:10px;z-index:20;display:flex;gap:4px;padding:6px;margin-bottom:18px;background:rgba(255,255,255,.88);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:999px;box-shadow:0 6px 20px rgba(15,23,42,.08);overflow-x:auto}
+.tab{border:0;background:transparent;color:#4b5563;padding:8px 16px;border-radius:999px;cursor:pointer;font-size:13px;white-space:nowrap;transition:.15s}
+.tab:hover{background:#f0f2f5}
+.tab.active{background:var(--brand);color:#fff;box-shadow:0 2px 10px rgba(26,115,232,.35)}
+.tabpane{display:none}
+.tabpane.active{display:block;animation:fade .16s ease}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:16px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row+.row{margin-top:10px}
+.spread{justify-content:space-between}
+.muted{color:var(--muted);font-size:12px}
+button{background:var(--brand);color:#fff;border:0;padding:8px 16px;border-radius:8px;cursor:pointer;font-size:13px;transition:.15s}
+button:hover{filter:brightness(.94)}
 button.secondary{background:#5f6368}
-button.danger{background:#d93025}
-.node{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #f0f0f0}
+button.danger{background:var(--err)}
+button.small{padding:6px 12px;font-size:12px}
+input,select{font:inherit;border:1px solid #d7dbe0;border-radius:8px;padding:7px 10px;background:#fff;color:inherit}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(26,115,232,.25);border-color:var(--brand)}
+textarea{width:100%;height:170px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;line-height:1.5;border:1px solid #d7dbe0;border-radius:8px;padding:10px;resize:vertical}
+.statusbox{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:8px 10px;background:#f8fafc;border:1px solid #eef1f4;border-radius:8px;font-size:13px}
+.kv b{font-weight:600;color:#111827;text-align:right;word-break:break-all}
+details{margin-top:10px}
+summary{cursor:pointer;color:var(--muted);font-size:12px}
+pre.raw{background:#0f172a;color:#cbd5e1;padding:12px;border-radius:8px;font-size:12px;overflow:auto;margin:8px 0 0;max-height:260px}
+.node{display:flex;justify-content:space-between;gap:10px;padding:8px 2px;border-bottom:1px solid #f1f3f5;font-size:13px}
 .node:last-child{border-bottom:0}
-.tag{display:inline-block;padding:2px 8px;border-radius:3px;font-size:11px;margin-right:6px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;margin-right:6px}
 .tag-proxy{background:#e3f2fd;color:#1565c0}
 .tag-direct{background:#e8f5e9;color:#2e7d32}
 .tag-block{background:#ffebee;color:#c62828}
-.ok{color:#2e7d32} .warn{color:#f57c00} .err{color:#c62828}
-#status{font-family:monospace;font-size:13px}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{text-align:left;padding:4px 6px;border-bottom:1px solid #f0f0f0;white-space:nowrap}
-th{color:#888;font-weight:600}
-.hint{color:#888;font-size:12px}
-.logpre{height:280px;overflow:auto;background:#1e1e1e;color:#d4d4d4;padding:8px;border-radius:4px;font-size:12px;margin:8px 0 0;white-space:pre-wrap;word-break:break-all}
-select{border:1px solid #ddd;border-radius:4px;padding:4px;font-size:12px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}
+.tablewrap{max-height:340px;overflow:auto;border:1px solid #f1f3f5;border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #f1f3f5;white-space:nowrap}
+th{position:sticky;top:0;background:#fafbfc;color:var(--muted);font-weight:600;z-index:1}
+tbody tr:hover{background:#fafbfc}
+.logpre{height:360px;overflow:auto;background:#0f172a;color:#d4d4d4;padding:10px;border-radius:8px;font-size:12px;margin:10px 0 0;white-space:pre-wrap;word-break:break-all;line-height:1.45}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid2>.card{margin-bottom:0}
+.empty{padding:16px;text-align:center;color:var(--muted)}
+code{background:#f1f3f5;padding:1px 5px;border-radius:4px;font-size:12px}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}.wrap{padding:14px 12px 40px}.tabs{top:4px}}
 </style></head><body>
-<h1>proxy_sync 代理服务面板</h1>
-<div class="card"><h2>运行状态</h2><pre id="status">加载中...</pre><div class="row">
-<button onclick="reloadCfg()">重载配置</button>
-<button class="danger" onclick="stop()">停止代理</button>
-</div></div>
-<div class="card"><h2>请求通道（浏览器访问 → 走哪个节点）</h2>
-<p class="hint">实时解析代理访问日志，每 2 秒刷新；可确认某个网站此刻经过哪个节点</p>
-<div style="max-height:300px;overflow:auto"><table>
-<thead><tr><th>时间</th><th>目标</th><th>入口</th><th>通道</th><th>节点</th></tr></thead>
-<tbody id="reqbody"><tr><td colspan="5" class="hint">加载中...</td></tr></tbody></table></div>
+<div class="wrap">
+<header>
+  <div><h1>FreeProxySync</h1><div class="muted">本地代理 · 智能分流 · 实时观测</div></div>
+  <span id="runpill" class="pill">检测中…</span>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button class="tab" data-tab="overview">概览</button>
+  <button class="tab" data-tab="requests">请求通道</button>
+  <button class="tab" data-tab="logs">日志监控</button>
+  <button class="tab" data-tab="routing">分流与节点</button>
+  <button class="tab" data-tab="settings">系统与数据</button>
+</nav>
+
+<section class="tabpane" id="tab-overview">
+  <div class="card">
+    <div class="row spread"><h2 style="margin:0">运行状态</h2>
+      <div class="row"><button class="small" onclick="reloadCfg()">重载配置</button>
+      <button class="small danger" onclick="stop()">停止代理</button></div></div>
+    <div id="status" class="statusbox"><div class="empty">加载中…</div></div>
+  </div>
+  <div class="card">
+    <h2>分流说明</h2>
+    <p class="muted" style="margin:0;line-height:1.8">
+      国内域名/IP 默认直连（geosite:cn、geoip:cn），其余流量经负载均衡自动选择延迟最低且可用的节点。<br>
+      白名单强制直连、黑名单强制走代理，保存后自动 reload。
+    </p>
+  </div>
+</section>
+
+<section class="tabpane" id="tab-requests">
+  <div class="card">
+    <div class="row spread"><h2 style="margin:0">请求通道</h2><span class="muted">每 2 秒刷新</span></div>
+    <p class="muted" style="margin:6px 0 10px">实时解析代理访问日志，确认某个网站此刻经过哪个节点。</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>时间</th><th>目标</th><th>入口</th><th>通道</th><th>节点</th></tr></thead>
+      <tbody id="reqbody"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section class="tabpane" id="tab-logs">
+  <div class="card">
+    <div class="row spread"><h2 style="margin:0">日志监控</h2>
+      <div class="row">
+        <select id="logfile" onchange="logReset()"></select>
+        <label class="muted"><input type="checkbox" id="logfollow" checked> 自动跟随</label>
+        <button class="small secondary" onclick="logReset()">重新加载</button>
+        <span class="muted" id="logstat"></span>
+      </div></div>
+    <pre id="logview" class="logpre"></pre>
+  </div>
+</section>
+
+<section class="tabpane" id="tab-routing">
+  <div class="card">
+    <h2>有效节点</h2>
+    <div id="nodes"><div class="empty">加载中…</div></div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h2>白名单（强制直连）</h2>
+      <p class="muted" style="margin:0 0 8px">每行一条域名/IP/CIDR，保存后自动重载</p>
+      <textarea id="whitelist" placeholder="example.com&#10;1.2.3.4&#10;10.0.0.0/8"></textarea>
+      <div class="row" style="margin-top:10px"><button class="small" onclick="saveList('whitelist')">保存白名单</button></div>
+    </div>
+    <div class="card">
+      <h2>黑名单（强制走代理）</h2>
+      <p class="muted" style="margin:0 0 8px">每行一条域名/IP/CIDR，保存后自动重载</p>
+      <textarea id="blacklist" placeholder="google.com&#10;8.8.8.8"></textarea>
+      <div class="row" style="margin-top:10px"><button class="small" onclick="saveList('blacklist')">保存黑名单</button></div>
+    </div>
+  </div>
+</section>
+
+<section class="tabpane" id="tab-settings">
+  <div class="card">
+    <h2>系统代理</h2>
+    <div id="sysproxy" class="muted">加载中…</div>
+    <div class="row" style="margin-top:10px">
+      <button class="small" onclick="sysProxy(true)">开启系统代理</button>
+      <button class="small secondary" onclick="sysProxy(false)">关闭系统代理</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <span class="muted">绕过列表（ProxyOverride）</span>
+      <input id="override" style="flex:1;min-width:220px" value="&lt;local&gt;;localhost;127.*;192.168.*;10.*;172.16.*.*;::1;*.local">
+    </div>
+  </div>
+  <div class="card">
+    <div class="row spread"><h2 style="margin:0">GEO 分流数据</h2><span class="muted">geoip.dat / geosite.dat</span></div>
+    <div id="geoinfo" class="muted" style="margin-top:8px">加载中…</div>
+    <div class="row" style="margin-top:10px">
+      <button class="small" onclick="refreshGeo()">刷新 GEO 数据</button>
+      <span class="muted">数据源：Loyalsoldier/v2ray-rules-dat</span>
+    </div>
+  </div>
+</section>
 </div>
-<div class="card"><h2>日志监控</h2>
-<div class="row">
-  <select id="logfile" onchange="logReset()"></select>
-  <label class="hint"><input type="checkbox" id="logfollow" checked> 自动跟随</label>
-  <button class="secondary" onclick="logReset()">重新加载</button>
-  <span class="hint" id="logstat"></span>
-</div>
-<pre id="logview" class="logpre"></pre>
-</div>
-<div class="card"><h2>系统代理</h2><div id="sysproxy">加载中...</div>
-<div class="row" style="margin-top:8px">
-<button onclick="sysProxy(true)">开启系统代理</button>
-<button class="secondary" onclick="sysProxy(false)">关闭系统代理</button>
-<span style="font-size:12px;color:#888">绕过列表(ProxyOverride)：</span>
-<input id="override" style="flex:1;font-size:12px;border:1px solid #ddd;border-radius:4px;padding:4px" value="&lt;local&gt;;localhost;127.*;192.168.*;10.*;172.16.*.*;::1;*.local">
-</div></div>
-<div class="card"><h2>GEO 分流数据（geoip.dat / geosite.dat）</h2>
-<div id="geoinfo" class="hint">加载中...</div>
-<div class="row" style="margin-top:8px">
-<button onclick="refreshGeo()">刷新 GEO 数据</button>
-<span class="hint">数据源：Loyalsoldier/v2ray-rules-dat（jsDelivr，国内可直连）</span>
-</div></div>
-<div class="card"><h2>有效节点 (fallback 链)</h2><div id="nodes"></div></div>
-<div class="card"><h2>白名单（可直连的外网域名/IP/CIDR）</h2><p style="color:#666;font-size:12px">每行一条，保存后 Xray 自动 reload</p>
-<textarea id="whitelist"></textarea><div class="row" style="margin-top:8px"><button onclick="saveList('whitelist')">保存白名单</button></div></div>
-<div class="card"><h2>黑名单（必须走代理的外网域名/IP/CIDR）</h2><textarea id="blacklist"></textarea>
-<div class="row" style="margin-top:8px"><button onclick="saveList('blacklist')">保存黑名单</button></div></div>
 <script>
 async function get(path){const r=await fetch(path);return r.ok?r.json():null}
 async function put(path,body){const r=await fetch(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:body})});return r.ok}
 async function post(path){const r=await fetch(path,{method:'POST'});return r.ok}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function addr(host,port){if(!port)return '';const h=host||'127.0.0.1';return String(h).includes(':')?h:(h+':'+port)}
+function fmtTime(s){if(!s)return '-';const d=new Date(s);if(isNaN(d.getTime()))return String(s);const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 async function refresh(){
   const st=await get('/api/status');
-  if(!st){document.getElementById('status').innerHTML='<span class="err">未运行</span>';return}
-  document.getElementById('status').innerHTML=esc(JSON.stringify(st,null,2));
+  const box=document.getElementById('status');
+  const pill=document.getElementById('runpill');
+  const running=!!st&&!st.error;
+  pill.className='pill '+(running?'on':'off');
+  pill.textContent=running?'运行中':'未运行';
+  if(!running){
+    box.innerHTML='<div class="empty">代理未运行，可在启动器中一键启动</div>'
+      +(st&&st.tested_at?`<div class="kv"><span>最近测速</span><b>${esc(fmtTime(st.tested_at))}</b></div>`:'');
+  }else{
+    const rows=[
+      ['进程 PID',st.pid],
+      ['启动时间',fmtTime(st.started_at)],
+      ['最近测速',fmtTime(st.tested_at)],
+      ['SOCKS',addr(st.socks,st.socks_port)||'-'],
+      ['HTTP',addr(st.http,st.http_port)||'未启用'],
+      ['节点数',st.node_count],
+      ['系统代理',st.system_proxy_managed?'已接管（停止时还原）':'未接管'],
+      ['配置文件',st.config],
+      ['Xray',st.xray],
+    ];
+    box.innerHTML=rows.map(r=>`<div class="kv"><span>${esc(r[0])}</span><b>${esc(r[1]==null||r[1]===''?'-':r[1])}</b></div>`).join('')
+      +`<details style="grid-column:1/-1"><summary>查看原始状态 JSON</summary><pre class="raw">${esc(JSON.stringify(st,null,2))}</pre></details>`;
+  }
   const ns=await get('/api/nodes');
   document.getElementById('nodes').innerHTML=(ns||[]).map((n,i)=>
     `<div class="node"><span>#${i} <b>${esc(n.scheme)}</b> ${esc(n.host)}:${n.port}
@@ -2568,7 +2796,7 @@ async function refresh(){
 async function refreshSysProxy(){
   const sp=await get('/api/system-proxy');
   if(!sp){document.getElementById('sysproxy').innerHTML='<span class="err">读取失败</span>';return}
-  if(!sp.supported){document.getElementById('sysproxy').innerHTML='<span class="warn">当前系统不支持（仅 Windows）</span>';return}
+  if(!sp.supported){document.getElementById('sysproxy').innerHTML='<span class="warn">当前系统不支持自动设置系统代理</span>';return}
   const badge=sp.enabled?'<span class="tag tag-direct">已开启</span>':'<span class="tag tag-block">已关闭</span>';
   const target=sp.server?esc(sp.server):'<span style="color:#999">未设置</span>';
   const ovr=sp.override?esc(sp.override):'';
@@ -2603,6 +2831,8 @@ function logReset(){
   document.getElementById('logview').textContent='';pollLog(true);
 }
 async function pollLog(initial){
+  const pane=document.getElementById('tab-logs');
+  if(!pane||!pane.classList.contains('active'))return;
   const name=document.getElementById('logfile').value;
   if(!name)return;
   if(name!==logName){logName=name;logOffset=0;document.getElementById('logview').textContent='';}
@@ -2633,7 +2863,6 @@ async function refreshRequests(){
       `<td><span class="tag ${cls}">${esc(ch)}</span></td><td>${esc(it.node||'')}</td></tr>`;
   }).join('')||'<tr><td colspan="5" class="hint">暂无请求（代理日志级别需为 info）</td></tr>';
 }
-loadLogList().then(()=>pollLog(true));
 refreshRequests();
 setInterval(refreshRequests,2000);
 setInterval(()=>pollLog(false),1000);
@@ -2664,6 +2893,25 @@ async function refreshGeo(){
   loadGeo();
 }
 loadGeo();
+// ---- 标签页 ----
+const TABS=['overview','requests','logs','routing','settings'];
+function showTab(id,noPush){
+  if(TABS.indexOf(id)<0)id='overview';
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));
+  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('active',p.id==='tab-'+id));
+  try{localStorage.setItem('ps_tab',id)}catch(e){}
+  if(!noPush)history.replaceState(null,'','#'+id);
+  if(id==='logs')loadLogList().then(()=>logReset());
+  if(id==='settings'){refreshSysProxy();loadGeo();}
+}
+function initTabs(){
+  document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
+  const fromHash=location.hash.replace('#','');
+  let saved='overview';
+  try{saved=localStorage.getItem('ps_tab')||'overview'}catch(e){}
+  showTab(TABS.indexOf(fromHash)>=0?fromHash:saved,true);
+}
+initTabs();
 </script></body></html>"""
 
     @app.get("/")
@@ -2673,19 +2921,32 @@ loadGeo();
     @app.get("/api/status")
     def api_status():
         st = _load_status(out_dir)
-        return jsonify(st or {"error": "not running"})
+        if not st:
+            return jsonify({"error": "not running", "tested_at": _last_test_time(out_dir)})
+        st["tested_at"] = _last_test_time(out_dir)
+        return jsonify(st)
 
     @app.get("/api/nodes")
     def api_nodes():
         st = _load_status(out_dir)
         if not st:
             return jsonify([])
+        saved = st.get("alive_nodes")
+        if saved:
+            return jsonify(saved)
+        # 兼容旧状态文件：URI 本身不含延迟，从 tag_map 按 (scheme, host, port) 补齐
+        latencies = {}
+        for info in (st.get("tag_map") or {}).values():
+            latency = info.get("latency")
+            if latency is not None:
+                latencies[(info.get("scheme"), info.get("host"), info.get("port"))] = latency
         result = []
         for uri in st.get("alive_raw") or []:
             node = parse_proxy_uri(uri)
             result.append({
                 "raw": uri, "scheme": node.scheme, "host": node.host,
-                "port": node.port, "name": node.name, "latency": node.latency,
+                "port": node.port, "name": node.name,
+                "latency": latencies.get((node.scheme, node.host, node.port)),
             })
         return jsonify(result)
 
@@ -3226,6 +3487,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-u", "--url", action="append", default=[], help="订阅地址，可重复")
     parser.add_argument("-f", "--file", action="append", default=[], help="本地订阅文件，可重复")
+    parser.add_argument(
+        "--source",
+        choices=("auto", "github", "daily"),
+        default="auto",
+        help="默认订阅源：auto=GitHub 不可用时切 freeclashnode；github=仅 GitHub；daily=仅 freeclashnode 当日文件",
+    )
     parser.add_argument("-o", "--out-dir", default="output", help="输出目录，默认 output")
     parser.add_argument("--tcp-timeout", type=float, default=2.5, help="TCP 粗筛超时秒，默认 2.5")
     parser.add_argument("--test-timeout", type=float, default=8.0, help="代理测试超时秒，默认 8")
@@ -3287,7 +3554,15 @@ def main(argv: list[str] | None = None) -> int:
             log(f"  启动时间: {status['started_at']}")
             return 0
 
-    urls = args.url or ([] if args.file else [DEFAULT_SUB_URL])
+    explicit_sources = bool(args.url or args.file)
+    if args.url:
+        urls = args.url
+    elif args.file:
+        urls = []
+    elif args.source == "daily":
+        urls = default_sub_urls()
+    else:
+        urls = [DEFAULT_SUB_URL]
     invalid_path = out_dir / f"invalid_{datetime.now().date().isoformat()}.txt"
     invalid_cache = load_invalid_cache(invalid_path)
     initial_invalid_count = len(invalid_cache)
@@ -3298,7 +3573,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. 抓取
     log("[1/5] 抓取订阅 ...")
-    raw_lines, sources = load_sources(urls, args.file, timeout=10)
+    proxy_url = _detect_local_http_proxy()
+    if proxy_url:
+        log(f"  检测到本地代理 {proxy_url}，订阅下载将优先走代理")
+    raw_lines, sources = load_sources(urls, args.file, timeout=10, proxy_url=proxy_url)
+    if not raw_lines and not explicit_sources:
+        if args.source == "auto":
+            log("  默认源（GitHub）不可用，切换到 freeclashnode 当日节点 ...")
+            raw_lines, sources = load_sources(
+                default_sub_urls(), args.file, timeout=10, proxy_url=proxy_url
+            )
+        if not raw_lines and args.source in ("auto", "daily"):
+            prev_day = datetime.now() - timedelta(days=1)
+            log(f"  当日订阅为空，回退到前一日（{prev_day:%Y-%m-%d}）...")
+            raw_lines, sources = load_sources(
+                default_sub_urls(prev_day), args.file, timeout=10, proxy_url=proxy_url
+            )
     if not raw_lines:
         log("未获取到任何订阅内容，退出。")
         return 2

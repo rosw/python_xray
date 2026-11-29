@@ -28,6 +28,26 @@ CONFIG_FILE = BASE_DIR / "launcher_config.json"
 # 日志框最多保留的行数；超出后按先进先出删除最旧的行，避免长时间运行内存膨胀
 MAX_LOG_LINES = 2000
 
+SOURCE_CHOICES = (
+    ("自动（GitHub 优先，失败切换）", "auto"),
+    ("仅 GitHub", "github"),
+    ("仅免费节点（freeclashnode）", "daily"),
+)
+
+
+def source_label(code: str) -> str:
+    for label, value in SOURCE_CHOICES:
+        if value == code:
+            return label
+    return SOURCE_CHOICES[0][0]
+
+
+def source_code(label: str) -> str:
+    for text, value in SOURCE_CHOICES:
+        if text == label:
+            return value
+    return "auto"
+
 DEFAULT_CONFIG: dict = {
     "sub_urls": "",          # 每行一个订阅地址
     "sub_files": "",         # 本地订阅文件，多个用 | 分隔
@@ -38,6 +58,7 @@ DEFAULT_CONFIG: dict = {
     "system_proxy": True,    # 启动时自动开系统代理
     "enable_ui": True,       # 启动时同时开 Web 管理面板
     "skip_proxy_test": False,  # 快速模式：只 TCP 粗筛
+    "source_mode": "auto",    # 默认订阅源：auto / github / daily
 }
 
 
@@ -130,8 +151,21 @@ class LauncherApp:
         ttk.Entry(cfg_frame, textvariable=self.var_outdir, width=42).grid(row=2, column=1, sticky="we", **pad)
         ttk.Button(cfg_frame, text="浏览…", command=self._pick_outdir).grid(row=2, column=2, **pad)
 
+        ttk.Label(cfg_frame, text="默认订阅源：").grid(row=3, column=0, sticky="w", **pad)
+        self.var_source = tk.StringVar(value=source_label(str(self.cfg.get("source_mode", "auto"))))
+        ttk.Combobox(
+            cfg_frame,
+            textvariable=self.var_source,
+            values=[label for label, _ in SOURCE_CHOICES],
+            state="readonly",
+            width=34,
+        ).grid(row=3, column=1, sticky="w", **pad)
+        ttk.Label(cfg_frame, text="（订阅地址为空时生效）", foreground="#888").grid(
+            row=3, column=2, sticky="w", **pad
+        )
+
         port_frame = ttk.Frame(cfg_frame)
-        port_frame.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
+        port_frame.grid(row=4, column=0, columnspan=3, sticky="w", **pad)
         ttk.Label(port_frame, text="SOCKS 端口：").pack(side="left")
         self.var_socks = tk.StringVar(value=str(self.cfg.get("socks_port", 1080)))
         ttk.Entry(port_frame, textvariable=self.var_socks, width=7).pack(side="left", padx=(0, 12))
@@ -146,7 +180,7 @@ class LauncherApp:
         self.var_ui_on = tk.BooleanVar(value=bool(self.cfg.get("enable_ui", True)))
         self.var_fast = tk.BooleanVar(value=bool(self.cfg.get("skip_proxy_test", False)))
         chk_frame = ttk.Frame(cfg_frame)
-        chk_frame.grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        chk_frame.grid(row=5, column=0, columnspan=3, sticky="w", **pad)
         ttk.Checkbutton(chk_frame, text="启动时自动开启系统代理（停止时自动还原）", variable=self.var_sys).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(chk_frame, text="同时启动 Web 管理面板", variable=self.var_ui_on).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(chk_frame, text="快速模式（仅 TCP 粗筛，不测真实延迟）", variable=self.var_fast).pack(side="left")
@@ -208,6 +242,7 @@ class LauncherApp:
             "system_proxy": self.var_sys.get(),
             "enable_ui": self.var_ui_on.get(),
             "skip_proxy_test": self.var_fast.get(),
+            "source_mode": source_code(self.var_source.get()),
         }
 
     def _pick_files(self) -> None:
@@ -570,7 +605,7 @@ class LauncherApp:
             f = f.strip()
             if f and Path(f).exists():
                 argv += ["-f", f]
-        argv += ["-o", cfg["out_dir"]]
+        argv += ["-o", cfg["out_dir"], "--source", cfg["source_mode"]]
         if cfg["skip_proxy_test"]:
             argv.append("--skip-proxy-test")
         if with_serve:
