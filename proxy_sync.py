@@ -854,18 +854,36 @@ def validate_node(node: Node) -> str:
 # --------------------------------------------------------------------------- #
 # 抓取
 # --------------------------------------------------------------------------- #
+# GitHub 在国内常被阻断，下载发布包/原始文件时按顺序尝试这些加速镜像。
+# 前缀 + 完整原地址即镜像地址；可用环境变量 PROXY_SYNC_MIRRORS 覆盖（逗号分隔）。
+DEFAULT_GITHUB_MIRRORS = (
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://gh.llkk.cc/",
+    "https://github.moeyy.xyz/",
+)
+
+
+def github_mirror_prefixes() -> list[str]:
+    raw = os.environ.get("PROXY_SYNC_MIRRORS", "")
+    items = raw.split(",") if raw.strip() else list(DEFAULT_GITHUB_MIRRORS)
+    return [item.strip().rstrip("/") + "/" for item in items if item.strip()]
+
+
 def _mirror_urls(url: str) -> list[str]:
-    """raw.githubusercontent.com 在部分网络下不可直连，返回可用的镜像地址。"""
+    """给 raw.githubusercontent.com / github.com 地址生成镜像地址列表。"""
     parsed = urllib.parse.urlsplit(url)
-    if parsed.hostname != "raw.githubusercontent.com":
-        return []
-    parts = [part for part in parsed.path.split("/") if part]
     mirrors: list[str] = []
-    if len(parts) >= 4:
-        owner, repo, ref, rest = parts[0], parts[1], parts[2], "/".join(parts[3:])
-        mirrors.append(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{rest}")
-    mirrors.append(f"https://ghfast.top/{url}")
-    mirrors.append(f"https://ghproxy.net/{url}")
+    if parsed.hostname == "raw.githubusercontent.com":
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) >= 4:
+            owner, repo, ref, rest = parts[0], parts[1], parts[2], "/".join(parts[3:])
+            mirrors.append(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{rest}")
+    elif parsed.hostname != "github.com":
+        return []
+    mirrors += [f"{prefix}{url}" for prefix in github_mirror_prefixes()]
     return mirrors
 
 
@@ -1100,19 +1118,15 @@ def _default_xray_path() -> Path:
 
 def _download(url: str, dest: Path, timeout: float = 120.0) -> None:
     """GitHub Releases 在部分网络下不可直连，失败时依次走镜像，最后再试本地代理。"""
-    candidates = [url]
-    if url.startswith("https://github.com/"):
-        candidates += [
-            f"https://gh-proxy.com/{url}",
-            f"https://ghfast.top/{url}",
-            f"https://ghproxy.net/{url}",
-        ]
+    candidates = [url] + _mirror_urls(url)
+    # 单个镜像最多等 15s：不可用的镜像快速跳过，避免整体卡上几分钟
+    per_timeout = min(timeout, 15.0)
     errors: list[str] = []
 
     def attempt(via: str | None) -> bool:
         for candidate in candidates:
             try:
-                _download_once(candidate, dest, timeout, via)
+                _download_once(candidate, dest, per_timeout, via)
                 return True
             except Exception as exc:
                 errors.append(f"{candidate}{'（代理）' if via else ''}: {short_error(exc)}")
@@ -3505,6 +3519,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=40, help="单次 Xray 进程承载节点数，默认 40")
     parser.add_argument("--limit", type=int, default=0, help="最多测试多少个节点(0 表示不限制)")
     parser.add_argument("--xray", default=None, help="Xray 可执行文件路径，默认自动下载")
+    parser.add_argument(
+        "--download-xray", action="store_true",
+        help="只下载 Xray-core 到 bin/ 并退出（供初始化脚本调用）",
+    )
     parser.add_argument("--skip-tcp", action="store_true", help="跳过 TCP 粗筛，直接做代理测试")
     parser.add_argument("--skip-proxy-test", action="store_true", help="只做 TCP 检测，不做真实代理测试")
     parser.add_argument("--keep-unsupported", action="store_true", help="保留无法检测的协议节点到输出")
@@ -3534,6 +3552,15 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
 
     # ---- 仅操作 serve 状态，不执行筛选 ----
+    if args.download_xray:
+        try:
+            path = ensure_xray(args.xray, Path("bin"))
+        except XrayError as exc:
+            log(f"[错误] {exc}")
+            return 3
+        log(f"  使用 Xray: {path}")
+        return 0
+
     if args.serve_status or args.serve_stop:
         status = _load_status(out_dir)
         if args.serve_stop:

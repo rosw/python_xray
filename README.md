@@ -124,7 +124,7 @@ pip install pyyaml flask requests
 
 - 依赖：`python3` + `python3-venv`（Debian/Ubuntu：`sudo apt install python3 python3-venv`）。
 - 系统代理自动开关仅支持 GNOME（`gsettings`）；KDE 等其他桌面请在系统设置里手动填写。
-- Xray 二进制需放在 `bin/xray`（Linux 版），首次启动若不存在会自动下载对应架构。
+- Xray 二进制需放在 `bin/xray`（Linux 版）；`./初始化环境.sh` 会自动下载到该位置，启动时缺失也会补下载。
 
 ### macOS（完整图形界面）
 

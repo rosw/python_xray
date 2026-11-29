@@ -37,17 +37,9 @@ if [ $? -ne 0 ]; then
 fi
 
 echo "[4/6] 下载 Xray-core 到 bin/ ..."
-./.venv/bin/python - <<'PY'
-from pathlib import Path
-import proxy_sync
-
-try:
-    path = proxy_sync.ensure_xray(None, Path("bin"))
-    print(f"  Xray 就绪: {path}")
-except Exception as exc:
-    print("[警告] Xray 下载失败，稍后启动代理时会再试一次。")
-    print(f"  {exc}")
-PY
+if ! ./.venv/bin/python proxy_sync.py --download-xray; then
+    echo "[警告] Xray 下载失败，稍后启动代理时会再试一次。"
+fi
 
 echo "[5/6] 解除 macOS 隔离标记 ..."
 # 从网络下载的脚本/二进制会带 com.apple.quarantine，Gatekeeper 会反复拦截。

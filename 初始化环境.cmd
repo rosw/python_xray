@@ -3,46 +3,52 @@ cd /d "%~dp0"
 set PYTHONUTF8=1
 
 echo ================================================
-echo  ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Í¬ï¿½ï¿½ - ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê¼ï¿½ï¿½
+echo   ´úÀí¶©ÔÄÍ¬²½ - »·¾³³õÊ¼»¯
 echo ================================================
 echo.
 
 where python >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ï¿½ï¿½ï¿½ï¿½] Î´ï¿½ï¿½âµ½ Pythonï¿½ï¿½
-    echo ï¿½ï¿½ï¿½È´ï¿½ https://www.python.org/downloads/ ï¿½ï¿½×° Python 3.10+ï¿½ï¿½
-    echo ï¿½ï¿½×°Ê±ï¿½ï¿½Ø¹ï¿½Ñ¡ "Add Python to PATH"ï¿½ï¿½
+    echo [´íÎó] Î´ÕÒµ½ Python¡£
+    echo Çë´Ó https://www.python.org/downloads/ °²×° Python 3.10+£¬
+    echo °²×°Ê±Çë¹´Ñ¡ "Add Python to PATH"¡£
     echo.
     pause
     exit /b 1
 )
 
 if exist ".venv\Scripts\python.exe" (
-    echo ï¿½ï¿½ï¿½â»·ï¿½ï¿½ï¿½Ñ´ï¿½ï¿½Ú£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+    echo ÐéÄâ»·¾³ÒÑ´æÔÚ£¬Ìø¹ý´´½¨¡£
 ) else (
-    echo [1/3] ï¿½ï¿½ï¿½Ú´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½â»·ï¿½ï¿½ .venv ...
+    echo [1/4] ´´½¨ÐéÄâ»·¾³ .venv ...
     python -m venv .venv
     if errorlevel 1 (
-        echo [ï¿½ï¿½ï¿½ï¿½] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½â»·ï¿½ï¿½Ê§ï¿½Ü¡ï¿½
+        echo [´íÎó] ´´½¨ÐéÄâ»·¾³Ê§°Ü¡£
         pause
         exit /b 1
     )
 )
 
-echo [2/3] ï¿½ï¿½ï¿½ï¿½ pip ...
+echo [2/4] Éý¼¶ pip ...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip -q
 
-echo [3/3] ï¿½ï¿½×°ï¿½ï¿½ï¿½ï¿½ (PyYAML / requests / Flask / pystray / Pillow) ...
+echo [3/4] °²×°ÒÀÀµ (PyYAML / requests / Flask / pystray / Pillow) ...
 ".venv\Scripts\python.exe" -m pip install pyyaml requests flask pystray pillow
 if errorlevel 1 (
-    echo [ï¿½ï¿½ï¿½ï¿½] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½×°Ê§ï¿½Ü£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô¡ï¿½
+    echo [´íÎó] ÒÀÀµ°²×°Ê§°Ü£¬Çë¼ì²éÍøÂçºóÖØÊÔ¡£
     pause
     exit /b 1
 )
 
+echo [4/4] ÏÂÔØ Xray-core µ½ bin\ ...
+".venv\Scripts\python.exe" proxy_sync.py --download-xray
+if errorlevel 1 (
+    echo [¾¯¸æ] Xray ÏÂÔØÊ§°Ü£¬ÉÔºóÆô¶¯´úÀíÊ±»áÔÙÊÔÒ»´Î¡£
+)
+
 echo.
 echo ================================================
-echo  ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê¼ï¿½ï¿½ï¿½ï¿½É£ï¿½ï¿½ï¿½ï¿½ï¿½Ë«ï¿½ï¿½ "ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½.cmd" ï¿½ï¿½ï¿½ï¿½Ê¹ï¿½Ã¡ï¿½
+echo  ³õÊ¼»¯Íê³É¡£ÒÔºóË«»÷ "Æô¶¯´úÀí.cmd" ¼´¿ÉÊ¹ÓÃ¡£
 echo ================================================
 echo.
 pause

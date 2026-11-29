@@ -1,9 +1,8 @@
 # 推送 v* tag 时自动打包 windows / macos / linux 三个平台的 zip 并发布到 GitHub Release。
 # 也可在 Actions 页面手动触发（workflow_dispatch），填入已存在的 tag。
 #
-# 仓库里 bin/ 被 .gitignore 忽略，所以 CI 没有 Xray 二进制与 geo 数据；
-# geoip.dat / geosite.dat 是启动必需的（缺失时 Xray 直接加载失败），故先下载到 bin/。
-# Xray 可执行文件不打包，首次启动时由 proxy_sync 按平台/架构自动下载。
+# 仓库里 bin/ 被 .gitignore 忽略，所以 CI 打包时不带 Xray 与 geo 数据；
+# Xray 官方发布包内已包含 geoip.dat / geosite.dat，首次启动由 proxy_sync 下载并解压到 bin/。
 name: Release
 
 on:
@@ -39,10 +38,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: 准备分流数据（geoip.dat / geosite.dat）
-        run: |
-          python -c "from pathlib import Path; import proxy_sync as ps; Path('bin').mkdir(exist_ok=True); Path('output').mkdir(exist_ok=True); info = ps.refresh_geo_assets(Path('output')); print('GEO', info.get('date'), info.get('message', ''))"
 
       - name: 打包三平台 zip
         run: python build_release.py --version "${{ steps.ver.outputs.version }}" --out dist
